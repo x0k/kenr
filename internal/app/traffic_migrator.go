@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
 
 	"github.com/x0k/kenr/internal/lib/exit_error"
 	"github.com/x0k/kenr/internal/lib/retryable"
+	"github.com/x0k/kenr/internal/lib/x"
 )
 
 var (
@@ -30,22 +32,32 @@ type CommandExecutor interface {
 type StepPercent uint
 
 func NewStepPercent(percent uint) (StepPercent, error) {
-	if percent < 1 || percent > 100 {
-		return StepPercent(0), fmt.Errorf("%w: %d should be greater than 0 and less than or equal 100", ErrInvalidStepPercent, percent)
+	if percent > 100 {
+		return StepPercent(0), fmt.Errorf("%w: %d should be less than or equal 100", ErrInvalidStepPercent, percent)
 	}
 	return StepPercent(percent), nil
 }
 
+var zeroPercent = x.Must(NewStepPercent(0))
+var hundredPercent = x.Must(NewStepPercent(100))
+
+func (p StepPercent) Uint() uint {
+	return uint(p)
+}
+
 type MigrationStep struct {
-	Percent  StepPercent
-	Duration time.Duration
+	duration time.Duration
+	percent  StepPercent
 }
 
 func NewMigrationStep(
 	percent StepPercent,
 	duration time.Duration,
 ) MigrationStep {
-	return MigrationStep{percent, duration}
+	return MigrationStep{
+		duration: duration,
+		percent:  percent,
+	}
 }
 
 type MigrationSteps []MigrationStep
@@ -61,11 +73,11 @@ func NewMigrationsSteps(data map[uint]time.Duration) ([]MigrationStep, error) {
 		steps = append(steps, NewMigrationStep(p, d))
 	}
 	slices.SortFunc(steps, func(a MigrationStep, b MigrationStep) int {
-		return int(a.Percent) - int(b.Percent)
+		return int(a.percent) - int(b.percent)
 	})
-	pp := steps[0].Percent
+	pp := steps[0].percent
 	for i := 1; i < l; i++ {
-		cp := steps[i].Percent
+		cp := steps[i].percent
 		if pp >= cp {
 			return steps, fmt.Errorf("%w: %d is bigger than or equal %d", ErrInvalidStepsDefinition, pp, cp)
 		}
@@ -124,7 +136,7 @@ func (m *trafficMigrator) Migrate(ctx context.Context) error {
 	var err error
 	isRollbackRequired := false
 	for i, step := range m.steps {
-		if err = m.update(ctx, step.Percent, step.Duration); err != nil {
+		if err = m.update(ctx, step.percent, step.duration); err != nil {
 			if i > 0 || isHealthMonitoringError(err) {
 				isRollbackRequired = true
 			}
@@ -133,14 +145,14 @@ func (m *trafficMigrator) Migrate(ctx context.Context) error {
 	}
 	if err == nil {
 		l := len(m.steps)
-		if l == 0 || m.steps[l-1].Percent < 100 {
-			if err = m.update(ctx, 100, 0); err != nil && isHealthMonitoringError(err) {
+		if l == 0 || m.steps[l-1].percent < 100 {
+			if err = m.update(ctx, hundredPercent, 0); err != nil && isHealthMonitoringError(err) {
 				isRollbackRequired = true
 			}
 		}
 	}
 	if isRollbackRequired {
-		if err = m.update(ctx, 0, 0); err != nil {
+		if err = m.update(ctx, zeroPercent, 0); err != nil {
 			return fmt.Errorf("%w: %v", ErrTrafficShiftRollbackFailure, err)
 		}
 	}
@@ -163,7 +175,11 @@ func (m *trafficMigrator) _update(
 	percent StepPercent,
 	duration time.Duration,
 ) error {
-	data := map[string]string{}
+	wn, wo := percentsToWeights(percent.Uint())
+	data := map[string]string{
+		"weightNew": strconv.FormatUint(uint64(wn), 10),
+		"weightOld": strconv.FormatUint(uint64(wo), 10),
+	}
 	m.sBuilder.Reset()
 	if err := m.updCmdTemplate.Execute(&m.sBuilder, data); err != nil {
 		return fmt.Errorf("%w: %v", ErrUpdateCommandTemplatingFailure, err)
@@ -178,15 +194,15 @@ func (m *trafficMigrator) _update(
 		return fmt.Errorf("%w: %v", ErrUpdateCommandExecutionFailure, err)
 	}
 	deadline := time.Now().Add(duration)
+	healthCheck := m.healthCheck.
+		Clone().
+		WithAttempts(m.checkAttempts)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("%w: %v", ErrHealthMonitoringFailure, ctx.Err())
 		case <-time.After(m.checkInterval):
-			if err := m.healthCheck.
-				Clone().
-				WithAttempts(m.checkAttempts).
-				Run(ctx); err != nil {
+			if err := healthCheck.Run(ctx); err != nil {
 				return fmt.Errorf("%w: %v", ErrHealthMonitoringFailure, err)
 			}
 		}
