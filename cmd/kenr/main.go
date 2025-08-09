@@ -28,7 +28,7 @@ type MigrateTrafficCmd struct {
 		Interval time.Duration `default:"5s"`
 	} `embed:"" prefix:"check."`
 	Update struct {
-		CmdTempl string                 `required:""`
+		Cmd      string                 `required:""`
 		Attempts uint                   `default:"3"`
 		Delay    time.Duration          `default:"1s"`
 		Steps    map[uint]time.Duration ``
@@ -41,18 +41,22 @@ func (c *MigrateTrafficCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	templ, err := template.New("cmd").Parse(c.Update.CmdTempl)
+	checkCmdTemplate, err := template.New("checkCmd").Parse(c.Check.Cmd)
+	if err != nil {
+		return err
+	}
+	updCmdTemplate, err := template.New("updCmd").Parse(c.Update.Cmd)
 	if err != nil {
 		return err
 	}
 	executor := app.NewCommandExecutor()
 	migrator := app.NewTrafficMigrator(
 		executor,
-		c.Check.Cmd,
+		checkCmdTemplate,
 		c.Check.Attempts,
 		c.Check.Delay,
 		c.Check.Interval,
-		templ,
+		updCmdTemplate,
 		c.Update.Attempts,
 		c.Update.Delay,
 		steps,

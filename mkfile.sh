@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 
-d:
-  go run main.go
+r:
+  go run cmd/kenr/main.go
