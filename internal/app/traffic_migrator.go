@@ -25,10 +25,6 @@ var (
 	ErrTrafficShiftRollbackFailure    = exit_error.New("traffic shift rollback failure", ExitTrafficShiftRollbackFailure)
 )
 
-type CommandExecutor interface {
-	Exec(ctx context.Context, command string) error
-}
-
 type StepPercent uint
 
 func NewStepPercent(percent uint) (StepPercent, error) {
@@ -64,6 +60,9 @@ type MigrationSteps []MigrationStep
 
 func NewMigrationsSteps(data map[uint]time.Duration) ([]MigrationStep, error) {
 	l := len(data)
+	if l == 0 {
+		return nil, nil
+	}
 	steps := make([]MigrationStep, 0, l)
 	for k, d := range data {
 		p, err := NewStepPercent(k)
@@ -86,17 +85,23 @@ func NewMigrationsSteps(data map[uint]time.Duration) ([]MigrationStep, error) {
 	return steps, nil
 }
 
-type trafficMigrator struct {
-	commandExecutor  CommandExecutor
-	checkCmdTemplate *template.Template
-	checkAttempts    uint
-	checkDelay       time.Duration
-	checkInterval    time.Duration
-	updCmdTemplate   *template.Template
-	updCmdAttempts   uint
-	updCmdDelay      time.Duration
-	steps            MigrationSteps
-	startTimeout     time.Duration
+type CommandExecutor interface {
+	Exec(ctx context.Context, command string) error
+}
+
+type TrafficMigrator struct {
+	commandExecutor CommandExecutor
+	checkTemplate   *template.Template
+	checkAttempts   uint
+	checkDelay      time.Duration
+	checkInterval   time.Duration
+	checkTimeout    time.Duration
+	updTemplate     *template.Template
+	updAttempts     uint
+	updDelay        time.Duration
+	updTimeout      time.Duration
+	steps           MigrationSteps
+	startTimeout    time.Duration
 	// internal
 	sBuilder      strings.Builder
 	targetPercent StepPercent
@@ -104,38 +109,43 @@ type trafficMigrator struct {
 
 func NewTrafficMigrator(
 	commandExecutor CommandExecutor,
-	checkCommandTemplate *template.Template,
-	checkCommandAttempts uint,
+	checkTemplate *template.Template,
+	checkAttempts uint,
 	checkDelay time.Duration,
 	checkInterval time.Duration,
-	updateCommandTemplate *template.Template,
-	updateCommandAttempts uint,
-	updateCommandDelay time.Duration,
+	checkTimeout time.Duration,
+	updateTemplate *template.Template,
+	updateAttempts uint,
+	updateDelay time.Duration,
+	updateTimeout time.Duration,
 	steps MigrationSteps,
 	startTimeout time.Duration,
-) *trafficMigrator {
-	return &trafficMigrator{
+) *TrafficMigrator {
+	return &TrafficMigrator{
 		commandExecutor: commandExecutor,
-		checkAttempts:   checkCommandAttempts,
+		checkTemplate:   checkTemplate,
+		checkAttempts:   checkAttempts,
 		checkDelay:      checkDelay,
 		checkInterval:   checkInterval,
-		updCmdTemplate:  updateCommandTemplate,
-		updCmdAttempts:  updateCommandAttempts,
-		updCmdDelay:     updateCommandDelay,
+		checkTimeout:    checkTimeout,
+		updTemplate:     updateTemplate,
+		updAttempts:     updateAttempts,
+		updDelay:        updateDelay,
+		updTimeout:      updateTimeout,
 		steps:           steps,
 		startTimeout:    startTimeout,
 	}
 }
 
-func (m *trafficMigrator) Migrate(ctx context.Context) error {
-	checkCmd, err := m.checkCmd(true)
+func (m *TrafficMigrator) Migrate(ctx context.Context) error {
+	startupCheckCmd, err := m.renderCheckCmdTemplate(true)
 	if err != nil {
 		return err
 	}
-	if err := checkCmd.Run(ctx); err != nil {
+	if err := m.startupCheckCmd(startupCheckCmd).Run(ctx); err != nil {
 		return fmt.Errorf("%w: %v", ErrStartupCheckFailure, err)
 	}
-	checkCmd, err = m.checkCmd(false)
+	healthCheckCmd, err := m.renderCheckCmdTemplate(false)
 	if err != nil {
 		return err
 	}
@@ -147,7 +157,7 @@ func (m *trafficMigrator) Migrate(ctx context.Context) error {
 			}
 			break
 		}
-		if err = m.healthMonitoring(ctx, step.duration, checkCmd); err != nil {
+		if err = m.healthMonitoring(ctx, step.duration, healthCheckCmd); err != nil {
 			isRollbackRequired = true
 			break
 		}
@@ -171,7 +181,7 @@ func (m *trafficMigrator) Migrate(ctx context.Context) error {
 	return err
 }
 
-func (m *trafficMigrator) template(t *template.Template, data any, wErr error) (string, error) {
+func (m *TrafficMigrator) renderTemplate(t *template.Template, data any, wErr error) (string, error) {
 	m.sBuilder.Reset()
 	if err := t.Execute(&m.sBuilder, data); err != nil {
 		return "", fmt.Errorf("%w: %v", wErr, err)
@@ -179,42 +189,62 @@ func (m *trafficMigrator) template(t *template.Template, data any, wErr error) (
 	return m.sBuilder.String(), nil
 }
 
-func (m *trafficMigrator) checkCmd(isStartupCheck bool) (*retryable.Retryable, error) {
+func (m *TrafficMigrator) renderCheckCmdTemplate(isStartupCheck bool) (string, error) {
 	data := map[string]any{
 		"isStartupCheck": isStartupCheck,
 	}
-	checkCmd, err := m.template(m.checkCmdTemplate, data, ErrCheckCommandTemplatingFailure)
-	if err != nil {
-		return nil, err
-	}
-	r := retryable.New(func(ctx context.Context) error {
-		return m.commandExecutor.Exec(ctx, checkCmd)
-	}).
-		WithDelay(m.checkDelay)
-	if isStartupCheck {
-		return r.WithTimeout(m.startTimeout), nil
-	}
-	return r.WithAttempts(m.checkAttempts), nil
+	return m.renderTemplate(m.checkTemplate, data, ErrCheckCommandTemplatingFailure)
 }
 
-func (m *trafficMigrator) updateCmd(percent StepPercent) (*retryable.Retryable, error) {
-	wn, wo := percentsToWeights(percent.Uint())
+func (m *TrafficMigrator) startupCheckCmd(cmd string) *retryable.Retryable {
+	return retryable.New(func(ctx context.Context) error {
+		if m.checkTimeout > 0 {
+			var cancel func()
+			ctx, cancel = context.WithTimeout(ctx, m.checkTimeout)
+			defer cancel()
+		}
+		return m.commandExecutor.Exec(ctx, cmd)
+	}).
+		WithDelay(m.checkDelay).
+		WithTimeout(m.startTimeout)
+}
+
+func (m *TrafficMigrator) healthCheckCmd(cmd string) *retryable.Retryable {
+	return retryable.New(func(ctx context.Context) error {
+		if m.checkTimeout > 0 {
+			var cancel func()
+			ctx, cancel = context.WithTimeout(ctx, m.checkTimeout)
+			defer cancel()
+		}
+		return m.commandExecutor.Exec(ctx, cmd)
+	}).
+		WithDelay(m.checkDelay).
+		WithAttempts(m.checkAttempts)
+}
+
+func (m *TrafficMigrator) updateCmd(percent StepPercent) (*retryable.Retryable, error) {
+	wn, wo := PercentsToWeights(percent.Uint())
 	data := map[string]any{
 		"weightNew": wn,
 		"weightOld": wo,
 	}
-	updCmd, err := m.template(m.updCmdTemplate, data, ErrUpdateCommandTemplatingFailure)
+	updCmd, err := m.renderTemplate(m.updTemplate, data, ErrUpdateCommandTemplatingFailure)
 	if err != nil {
 		return nil, err
 	}
 	return retryable.New(func(ctx context.Context) error {
+		if m.updTimeout > 0 {
+			var cancel func()
+			ctx, cancel = context.WithTimeout(ctx, m.updTimeout)
+			defer cancel()
+		}
 		return m.commandExecutor.Exec(ctx, updCmd)
 	}).
-		WithAttempts(m.updCmdAttempts).
-		WithDelay(m.updCmdDelay), nil
+		WithAttempts(m.updAttempts).
+		WithDelay(m.updDelay), nil
 }
 
-func (m *trafficMigrator) trafficSwitch(
+func (m *TrafficMigrator) trafficSwitch(
 	ctx context.Context,
 	percent StepPercent,
 ) error {
@@ -229,10 +259,10 @@ func (m *trafficMigrator) trafficSwitch(
 	return nil
 }
 
-func (m *trafficMigrator) healthMonitoring(
+func (m *TrafficMigrator) healthMonitoring(
 	ctx context.Context,
 	duration time.Duration,
-	checkCmd *retryable.Retryable,
+	checkCmd string,
 ) error {
 	deadline := time.Now().Add(duration)
 	for time.Now().Before(deadline) {
@@ -240,7 +270,7 @@ func (m *trafficMigrator) healthMonitoring(
 		case <-ctx.Done():
 			return fmt.Errorf("%w: %v", ErrHealthMonitoringFailure, ctx.Err())
 		case <-time.After(m.checkInterval):
-			if err := checkCmd.Run(ctx); err != nil {
+			if err := m.healthCheckCmd(checkCmd).Run(ctx); err != nil {
 				return fmt.Errorf("%w: %v", ErrHealthMonitoringFailure, err)
 			}
 		}

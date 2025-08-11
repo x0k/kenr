@@ -26,11 +26,13 @@ type MigrateTrafficCmd struct {
 		Attempts uint          `default:"3"`
 		Delay    time.Duration `default:"1s"`
 		Interval time.Duration `default:"5s"`
+		Timeout  time.Duration `default:"10s"`
 	} `embed:"" prefix:"check."`
 	Update struct {
 		Cmd      string                 `required:""`
 		Attempts uint                   `default:"3"`
 		Delay    time.Duration          `default:"1s"`
+		Timeout  time.Duration          `default:"10s"`
 		Steps    map[uint]time.Duration ``
 	} `embed:"" prefix:"upd."`
 	StartTimeout time.Duration `default:"1m"`
@@ -41,24 +43,26 @@ func (c *MigrateTrafficCmd) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	checkCmdTemplate, err := template.New("checkCmd").Parse(c.Check.Cmd)
+	checkTemplate, err := template.New("checkCmd").Parse(c.Check.Cmd)
 	if err != nil {
 		return err
 	}
-	updCmdTemplate, err := template.New("updCmd").Parse(c.Update.Cmd)
+	updateTemplate, err := template.New("updCmd").Parse(c.Update.Cmd)
 	if err != nil {
 		return err
 	}
 	executor := app.NewCommandExecutor()
 	migrator := app.NewTrafficMigrator(
 		executor,
-		checkCmdTemplate,
+		checkTemplate,
 		c.Check.Attempts,
 		c.Check.Delay,
 		c.Check.Interval,
-		updCmdTemplate,
+		c.Check.Timeout,
+		updateTemplate,
 		c.Update.Attempts,
 		c.Update.Delay,
+		c.Update.Timeout,
 		steps,
 		c.StartTimeout,
 	)

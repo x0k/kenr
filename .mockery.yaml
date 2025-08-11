@@ -1,0 +1,5 @@
+pkgname: "{{.SrcPackageName}}_test"
+packages:
+  github.com/x0k/kenr/internal/app:
+    interfaces:
+      CommandExecutor:

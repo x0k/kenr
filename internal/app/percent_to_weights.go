@@ -5,8 +5,8 @@ import (
 	"golang.org/x/exp/constraints"
 )
 
-// percentsToWeights converts p1 (0..100) and p2 = 100-p1 to reduced uint weights.
-func percentsToWeights[T constraints.Integer](p1 T) (w1, w2 T) {
+// PercentsToWeights converts p1 (0..100) and p2 = 100-p1 to reduced uint weights.
+func PercentsToWeights[T constraints.Integer](p1 T) (w1, w2 T) {
 	if p1 < 0 {
 		p1 = 0
 	} else if p1 > 100 {

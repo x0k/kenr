@@ -2,34 +2,38 @@ package retryable
 
 import (
 	"context"
-	"errors"
-	"math"
 	"time"
 )
 
-type RetryFunc func(ctx context.Context) error
+type retryFunc func(ctx context.Context) error
+
+type predicate func(err error) bool
+
+func and(a predicate, b predicate) predicate {
+	return func(err error) bool {
+		return a(err) && b(err)
+	}
+}
 
 type Retryable struct {
-	fn            RetryFunc
+	fn            retryFunc
+	condition     predicate
 	backoffFactor time.Duration
-	isFinalError  func(error) bool
-	maxAttempts   uint
 	timeout       time.Duration
 	delay         time.Duration
 }
 
-func IsContextError(err error) bool {
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+func whileError(err error) bool {
+	return err != nil
 }
 
 func New(
-	fn RetryFunc,
+	fn retryFunc,
 ) *Retryable {
 	return &Retryable{
 		fn:            fn,
 		backoffFactor: 1,
-		isFinalError:  IsContextError,
-		maxAttempts:   math.MaxUint,
+		condition:     whileError,
 	}
 }
 
@@ -43,7 +47,13 @@ func (r *Retryable) WithBackoff(factor time.Duration) *Retryable {
 }
 
 func (r *Retryable) WithAttempts(attempts uint) *Retryable {
-	r.maxAttempts = attempts
+	if attempts > 0 {
+		c := uint(0)
+		r.and(func(err error) bool {
+			c++
+			return c < attempts
+		})
+	}
 	return r
 }
 
@@ -64,18 +74,27 @@ func (r *Retryable) Run(ctx context.Context) error {
 		ctx, cancel = context.WithTimeout(ctx, r.timeout)
 		defer cancel()
 	}
-	for attempt := uint(1); attempt < r.maxAttempts; attempt++ {
-		if err := r.fn(ctx); err == nil {
-			return nil
-		} else if r.isFinalError(err) {
-			return err
+	err := r.fn(ctx)
+	for r.condition(err) {
+		if delay == 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(delay):
+			}
+			delay *= r.backoffFactor
 		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(delay):
-		}
-		delay *= r.backoffFactor
+		err = r.fn(ctx)
 	}
-	return r.fn(ctx)
+	return err
+}
+
+func (r *Retryable) and(b predicate) {
+	r.condition = and(r.condition, b)
 }
