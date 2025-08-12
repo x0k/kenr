@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 r:
-  go run cmd/kenr/main.go
+  go run cmd/kenr/main.go $1
 
 gcc:
   go clean -testcache

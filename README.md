@@ -2,6 +2,37 @@
 
 A simple utility for canary deployments.
 
+## Usage
+
+```console
+$ kenr --check.cmd=STRING --upd.cmd=STRING [flags]
+
+Flags:
+  -h, --help                       Show context-sensitive help.
+  -v, --version                    Print version information and quit
+      --check.cmd=STRING           A Go template for a command that is executed to determine the status of your application.
+
+                                     The command is invoked in two cases:
+                                     - Startup check: your application is running and ready to accept requests;
+                                     - Health check: your application can handle the load after traffic switching.
+
+                                     You can distinguish between these cases using the variable '.isStartupCheck'.
+      --check.attempts=3           Number of retries (does not apply to startup checks)
+      --check.delay=1s             Delay before repeating the command when an error occurs
+      --check.interval=5s          Delay between command calls during health checks
+      --check.timeout=10s          Command execution timeout
+      --upd.cmd=STRING             A Go template for a command that is called to switch traffic.
+
+                                     You should use the '.weightNew' and '.weightOld' variables when switching traffic if you have specified switching steps.
+      --upd.attempts=3             Number of retries
+      --upd.delay=1s               Delay before repeating the command when an error occurs
+      --upd.timeout=10s            Command execution timeout
+      --upd.steps=KEY=VALUE;...    Switching steps in the format 'percentage=duration;...' where:
+                                     - percentage: an integer from 0 to 100 that determines the percentage of traffic that should go to your application at this step;
+                                     - duration: the time during which the status of your application will be monitored for the specified amount of traffic.
+      --startup-timeout=1m         The time it takes for your application to start up and process the startup check
+```
+
 ## Chart
 
 ```mermaid

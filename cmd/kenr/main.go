@@ -22,20 +22,20 @@ type Globals struct {
 
 type MigrateTrafficCmd struct {
 	Check struct {
-		Cmd      string        `required:""`
-		Attempts uint          `default:"3"`
-		Delay    time.Duration `default:"1s"`
-		Interval time.Duration `default:"5s"`
-		Timeout  time.Duration `default:"10s"`
+		Cmd      string        `required:"" help:"${check_cmd_help}"`
+		Attempts uint          `default:"3" help:"Number of retries (does not apply to startup checks)"`
+		Delay    time.Duration `default:"1s" help:"Delay before repeating the command when an error occurs"`
+		Interval time.Duration `default:"5s" help:"Delay between command calls during health checks"`
+		Timeout  time.Duration `default:"10s" help:"Command execution timeout"`
 	} `embed:"" prefix:"check."`
 	Update struct {
-		Cmd      string                 `required:""`
-		Attempts uint                   `default:"3"`
-		Delay    time.Duration          `default:"1s"`
-		Timeout  time.Duration          `default:"10s"`
-		Steps    map[uint]time.Duration ``
+		Cmd      string                 `required:"" help:"${upd_cmd_help}"`
+		Attempts uint                   `default:"3" help:"Number of retries"`
+		Delay    time.Duration          `default:"1s" help:"Delay before repeating the command when an error occurs"`
+		Timeout  time.Duration          `default:"10s" help:"Command execution timeout"`
+		Steps    map[uint]time.Duration `help:"${upd_steps_help}"`
 	} `embed:"" prefix:"upd."`
-	StartTimeout time.Duration `default:"1m"`
+	StartupTimeout time.Duration `default:"1m" help:"The time it takes for your application to start up and process the startup check"`
 }
 
 func (c *MigrateTrafficCmd) Run(ctx context.Context) error {
@@ -64,7 +64,7 @@ func (c *MigrateTrafficCmd) Run(ctx context.Context) error {
 		c.Update.Delay,
 		c.Update.Timeout,
 		steps,
-		c.StartTimeout,
+		c.StartupTimeout,
 	)
 	return migrator.Migrate(ctx)
 }
@@ -91,11 +91,19 @@ func main() {
 		kong.Name("kenr"),
 		kong.Description("A simple utility for canary deployments"),
 		kong.UsageOnError(),
-		kong.ConfigureHelp(kong.HelpOptions{
-			Compact: true,
-		}),
 		kong.Vars{
 			"version": version,
+			"check_cmd_help": `A Go template for a command that is executed to determine the status of your application.
+	The command is invoked in two cases:
+	- Startup check: your application is running and ready to accept requests;
+	- Health check: your application can handle the load after traffic switching.
+	
+	You can distinguish between these cases using the variable '.isStartupCheck'.`,
+			"upd_cmd_help": `A Go template for a command that is called to switch traffic.
+  You should use the '.weightNew' and '.weightOld' variables when switching traffic if you have specified switching steps.`,
+			"upd_steps_help": `Switching steps in the format 'percentage=duration;...' where:
+	- percentage: an integer from 0 to 100 that determines the percentage of traffic that should go to your application at this step;
+	- duration: the time during which the status of your application will be monitored for the specified amount of traffic.`,
 		},
 	)
 	err := kCtx.Run(ctx)
